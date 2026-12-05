@@ -69,6 +69,9 @@
       submittingBtn: "Saving your spot...",
       submitSuccess: "You are on the TestFlight waitlist. We will only email once beta builds open.",
       submitUpdated: "Your preferences on the waitlist have been updated cleanly.",
+      submitPreviewStatic: "Preview saved on this device. Cloud waitlist storage activates once backend hosting is linked, or tap below to copy your feedback for the founder.",
+      copyFeedbackBtn: "Copy my feedback to share",
+      copiedFeedbackBtn: "Copied to clipboard",
       submitBadEmail: "Please enter a valid email address.",
       submitError: "Could not save your request right now. Please try again in a moment.",
       footerDisclaimer: "Personal record-keeping companion only. Watirah does not provide medical advice, dosing changes, or off-label pen click calculations. Your email is used strictly once TestFlight invites open.",
@@ -151,6 +154,9 @@
       submittingBtn: "جاري تسجيل الحجز...",
       submitSuccess: "تم تسجيل حجزك بنجاح. سنراسلك فقط عند فتح نسخة TestFlight التجريبية.",
       submitUpdated: "تم تحديث تفضيلاتك في قائمة الانتظار بنجاح.",
+      submitPreviewStatic: "تم حفظ اختيارك محلياً للمعاينة. يمكنك نسخ ملخص رأيك بضغطة واحدة وإرساله للمؤسس مباشرة.",
+      copyFeedbackBtn: "نسخ ملخص رأيي للمشاركة",
+      copiedFeedbackBtn: "تم النسخ إلى الحافظة",
       submitBadEmail: "يرجى كتابة بريد إلكتروني صحيح.",
       submitError: "تعذر حفظ الطلب حالياً. حاول مرة أخرى بعد لحظات.",
       footerDisclaimer: "أداة متابعة شخصية فقط وليست استشارة طبية ولا توصية بتعديل الجرعات أو تقسيم الأقلام. يُستخدم بريدك لإرسال دعوة TestFlight فقط.",
@@ -183,17 +189,33 @@
     med: "mounjaro",
   };
 
+  const isStaticHost = !window.WATIRAH_WAITLIST_ENDPOINT && (window.location.hostname.endsWith(".github.io") || urlParams.get("static") === "1");
+  let lastSubmission = null;
+
   function trackEvent(eventType) {
+    const payload = {
+      event_type: eventType,
+      session_id: sessionId,
+      locale: state.lang,
+      source: sourceChannel,
+      created_at: new Date().toISOString(),
+    };
+    if (isStaticHost) {
+      try {
+        const key = "watirah_preview_events";
+        const existing = JSON.parse(localStorage.getItem(key) || "[]");
+        existing.push(payload);
+        localStorage.setItem(key, JSON.stringify(existing.slice(-50)));
+      } catch {
+        // ignore storage quota errors
+      }
+      return;
+    }
     const endpoint = window.WATIRAH_EVENT_ENDPOINT || "./api/event";
     fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        event_type: eventType,
-        session_id: sessionId,
-        locale: state.lang,
-        source: sourceChannel,
-      }),
+      body: JSON.stringify(payload),
     }).catch(() => {});
   }
 
@@ -333,6 +355,8 @@
     evt.preventDefault();
     const t = STRINGS[state.lang];
     const statusBox = document.getElementById("wl-status");
+    const copyRow = document.getElementById("wl-copy-row");
+    const copyBtn = document.getElementById("copy-feedback-btn");
     const submitBtn = document.getElementById("wl-submit");
     const email = document.getElementById("wl-email").value.trim();
     const region = document.getElementById("wl-region").value;
@@ -342,11 +366,38 @@
 
     statusBox.hidden = true;
     statusBox.classList.remove("is-error");
+    copyRow.hidden = true;
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       statusBox.textContent = t.submitBadEmail;
       statusBox.classList.add("is-error");
       statusBox.hidden = false;
+      return;
+    }
+
+    const payload = {
+      email,
+      region,
+      medication,
+      wtp,
+      note,
+      locale: state.lang,
+      source: sourceChannel,
+      session_id: sessionId,
+      saved_at: new Date().toISOString(),
+    };
+
+    if (isStaticHost) {
+      lastSubmission = payload;
+      try {
+        localStorage.setItem("watirah_preview_submission", JSON.stringify(payload));
+      } catch {
+        // ignore storage quota errors
+      }
+      statusBox.textContent = t.submitPreviewStatic;
+      statusBox.hidden = false;
+      copyBtn.textContent = t.copyFeedbackBtn;
+      copyRow.hidden = false;
       return;
     }
 
@@ -358,16 +409,7 @@
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({
-          email,
-          region,
-          medication,
-          wtp,
-          note,
-          locale: state.lang,
-          source: sourceChannel,
-          session_id: sessionId,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Request failed");
@@ -382,6 +424,52 @@
       submitBtn.disabled = false;
       submitBtn.textContent = t.submitBtn;
     }
+  });
+
+  document.getElementById("copy-feedback-btn").addEventListener("click", async () => {
+    const t = STRINGS[state.lang];
+    const copyBtn = document.getElementById("copy-feedback-btn");
+    const fallback = (() => {
+      try {
+        return JSON.parse(localStorage.getItem("watirah_preview_submission") || "null");
+      } catch {
+        return null;
+      }
+    })();
+    const data = lastSubmission || fallback;
+    if (!data) return;
+
+    const lines = [
+      "Watirah iOS Early Feedback",
+      `Email: ${data.email}`,
+      `Region: ${data.region}`,
+      `Medication: ${data.medication}`,
+      `Willingness to pay: ${data.wtp}`,
+      `Note: ${data.note || "(none)"}`,
+      `Locale: ${data.locale}`,
+      `Source: ${data.source}`,
+    ].join("\n");
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(lines);
+      } else {
+        throw new Error("clipboard_unavailable");
+      }
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = lines;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    copyBtn.textContent = t.copiedFeedbackBtn;
+    setTimeout(() => {
+      copyBtn.textContent = STRINGS[state.lang].copyFeedbackBtn;
+    }, 2500);
   });
 
   applyLanguage(initialLang);
